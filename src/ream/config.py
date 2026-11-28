@@ -74,7 +74,10 @@ def _merge_dataclass(cls: type, values: dict[str, Any] | None):
 
 
 def load_config(path: str | Path) -> Config:
-    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return config_from_dict(yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {})
+
+
+def config_from_dict(raw: dict[str, Any]) -> Config:
     return Config(
         seed=raw.get("seed", 13),
         model=_merge_dataclass(ModelConfig, raw.get("model")),

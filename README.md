@@ -1,4 +1,4 @@
-# ReAM: Reliability-Aware Address Matching
+# ReAM: Reliability-Aware Geospatial Entity Matching
 
 Reference implementation of **ReAM**, a reliability-aware fusion model for cross-source geospatial entity matching. ReAM separates evidence **availability** from candidate-pair-specific **reliability** and fuses independent text, spatial, and neighborhood decisions according to the estimated probability that each branch decision is correct.
 
@@ -42,7 +42,7 @@ The code runs in the following reference environment:
 | GPU | 1 x NVIDIA RTX A6000, 48 GB |
 | Mixed precision | BF16 |
 
-For an exact Python dependency set, use `requirements-lock.txt`. A Conda-compatible environment specification is provided in `environment.yml`. A recent NVIDIA driver supporting CUDA 12.1 is required for GPU execution. CPU execution is supported for preprocessing and tests, but full model training is designed for CUDA.
+For an exact Python dependency set, use `requirements-lock.txt`. A Conda-compatible environment specification is provided in `environment.yml`. A recent NVIDIA driver supporting CUDA 12.1 is required for GPU execution. CPU execution is supported for preprocessing, but full model training is designed for CUDA.
 
 ```bash
 conda env create -f environment.yml
@@ -79,54 +79,59 @@ The benchmark is not redistributed in this repository; keep the original files o
 
 ### Canonical JSONL schema
 
-Each line is one candidate pair:
+Each line is one candidate pair. The fields below are produced by the conversion step and are not written by hand:
 
 ```json
 {
-  "id": "sin-osm_fsq-000001",
+  "id": "singapore-osm_fsq-000001",
   "city": "singapore",
   "source_pair": "osm_fsq",
   "label": 1,
+  "category_key": "cafe",
+  "nearest_candidate_margin_m": 41.7,
   "left": {
+    "entity_id": "osm-000123",
     "name": "Example Place",
     "address": "12 Main Street",
     "postal_code": "12345",
     "category": "cafe",
     "lat": 1.3000,
     "lon": 103.8000,
+    "spatial_category": "cafe",
+    "spatial_neighbor_count": 42,
     "neighbors": [
-      {"name": "Neighbor A", "category": "restaurant", "distance_m": 83.2}
+      {"entity_id": "osm-000124", "name": "Neighbor A", "category": "restaurant", "distance_m": 83.2}
     ]
   },
-  "right": {
-    "name": "Example Place",
-    "address": "12 Main St",
-    "postal_code": "12345",
-    "category": "cafe",
-    "lat": 1.3001,
-    "lon": 103.8001,
-    "neighbors": []
-  },
-  "nearest_candidate_margin_m": 41.7,
-  "category_key": "cafe"
+  "right": {"...": "same fields as left"}
 }
 ```
 
-The optional `nearest_candidate_margin_m` and `category_key` fields support the spatial quality descriptors. `fit_statistics` derives typical spatial scales and normalization statistics from the rows it is given, so running it on training rows keeps validation and test data out of those statistics. In leave-one-city-out experiments it is run on the three training cities.
+- `neighbors`: same-source entities within 500 m of the record, excluding the record itself, sorted by distance and capped at 15. They are the input of the neighborhood branch.
+- `spatial_neighbor_count`: number of same-source entities within 500 m. Divided by the area of the 500 m disk it gives the source-internal density of the spatial branch. It is stored separately from `neighbors`, so neighborhood deletion changes the neighborhood branch only.
+- `spatial_category` and `category_key`: the category that selects the category-specific typical spatial scale. It is fixed before any text masking, so masking the `category` field leaves the spatial branch unchanged.
+- `nearest_candidate_margin_m`: the smaller of the two sides' (nearest alternative candidate distance minus current candidate distance), computed inside the official split being converted. It is `null` when a coordinate is missing or no alternative candidate exists, and it is recomputed after a coordinate shift.
+- A descriptor that cannot be observed is marked as missing through observation indicators given to the model.
+
+`fit_statistics` derives typical spatial scales and normalization statistics from the rows it is given, so running it on training rows keeps validation and test data out of those statistics. In leave-one-city-out experiments it is run on the three training cities.
 
 ### Converting Geo-ER pair files
 
-Geo-ER serializes a pair as `<entity1>\t<entity2>\t<label>`. Convert a split with:
+Geo-ER serializes a pair as `<entity1>\t<entity2>\t<label>`. Densities, neighbor lists and neighbor categories need the complete entity set of each source. Provide one inventory per side as JSONL rows with `entity_id`, `name`, `lat`, `lon` and an optional `category` for the whole city/source:
 
 ```bash
 python scripts/prepare_geoer.py pairs \
   --input data/raw/train.txt \
-  --output data/prepared/train.jsonl \
+  --output data/prepared/osm_fsq/singapore/train.jsonl \
   --city singapore \
-  --source-pair osm_fsq
+  --source-pair osm_fsq \
+  --left-inventory data/inventory/singapore_osm.jsonl \
+  --right-inventory data/inventory/singapore_foursquare.jsonl
 ```
 
-If neighborhood JSON is available in the format documented by the Geo-ER repository, attach it with:
+A pair record is joined to its inventory by `entity_id`, or by a unique name-and-coordinates match when the official files carry no identifier. Convert each official split separately, because alternative-candidate margins are computed within the split.
+
+If no inventory is available, run the same command without the two `--*-inventory` options and then attach Geo-ER's neighbor JSON:
 
 ```bash
 python scripts/prepare_geoer.py neighbors \
@@ -135,27 +140,32 @@ python scripts/prepare_geoer.py neighbors \
   --output data/prepared/train_with_neighbors.jsonl
 ```
 
+The neighbor lists are filtered to 500 m and sorted by distance. In this case densities and neighbor categories are marked as unobserved unless the neighbor JSON provides `category1` and `category2` arrays.
+
 ## Training
 
 ```bash
 python scripts/train.py \
-  --train data/prepared/train.jsonl \
-  --valid data/prepared/valid.jsonl \
-  --output outputs/sin_osm_fsq
+  --train data/prepared/osm_fsq/singapore/train.jsonl \
+  --valid data/prepared/osm_fsq/singapore/valid.jsonl \
+  --output outputs/sin_osm_fsq/seed_13 \
+  --seed 13
 ```
 
-The best validation-F1 checkpoint is written to `outputs/.../best.pt`. The final decision threshold is selected from the validation set and stored in the checkpoint.
+The eight standard tasks use the preset `beta = 0.2` and `T = 1.0`; `--beta` and `--temperature` override them for the grid search in leave-one-city-out experiments.
+
+The best checkpoint is written to `outputs/.../best.pt`. It is selected by validation F1 over the joint-training epochs only; the branch warm-up epochs are never selected. The final decision threshold is selected on the validation set. The checkpoint stores the model weights, configuration, fusion variant, training statistics and threshold.
 
 ## Evaluation
 
 ```bash
 python scripts/evaluate.py \
-  --data data/prepared/test.jsonl \
-  --checkpoint outputs/sin_osm_fsq/best.pt \
-  --output outputs/sin_osm_fsq/test_metrics.json
+  --data data/prepared/osm_fsq/singapore/test.jsonl \
+  --checkpoint outputs/sin_osm_fsq/seed_13/best.pt \
+  --output outputs/sin_osm_fsq/seed_13/test_metrics.json
 ```
 
-The output contains final F1, ECE, Brier score, AURC, branch calibration bins, final probabilities, branch probabilities, reliability values, and fusion weights.
+The evaluation script restores the model configuration, fusion variant and training statistics from the checkpoint, so an ablation model is always evaluated as it was trained. The output contains final F1, ECE, Brier score, AURC, final probabilities, branch probabilities, fusion weights and, for reliability fusion, estimated reliabilities and branch calibration bins.
 
 ## Controlled degradation
 
@@ -210,9 +220,10 @@ Then run:
 
 ```bash
 bash scripts/run_cross_city.sh data/prepared outputs/cross_city
+bash scripts/run_cross_city.sh data/prepared outputs/cross_city_attention --fusion attention
 ```
 
-Each fold pools training and validation data from the other three cities and uses only the held-out city's test splits for evaluation.
+The protocol has eight folds, one per source pair and held-out city. Each fold pools the training and validation partitions of the other three cities of the same source pair, grid-searches `beta` in {0.1, 0.2, 0.5, 1.0} and `T` in {0.5, 1.0, 2.0} on the pooled validation data, and evaluates the held-out city's test partition once with the selected setting. `summary.json` reports task F1, the equal-weight mean of the two tasks per city, and the four-city mean with sample standard deviation over seeds.
 
 ## Experimental protocol
 
@@ -231,7 +242,7 @@ Each main-task result is reported from five runs. The data split is fixed; only 
 
 - Maximum epochs: 25.
 - Branch-only warm-up: first 5 epochs.
-- Early stopping: validation F1, patience 5.
+- Early stopping: validation F1, patience 5. Best-model selection and early stopping start after the warm-up.
 - Batch size: 64.
 - Text encoder learning rate: `2e-5`.
 - Remaining modules learning rate: `1e-4`.
@@ -244,7 +255,7 @@ Each main-task result is reported from five runs. The data split is fixed; only 
 
 ### Controlled-degradation mixture during training
 
-The training sampler uses 50% original-evidence samples and 50% degraded samples. Within the degraded half, 70% receive one degradation and 30% receive a two-evidence compound degradation, yielding the overall 50% / 35% / 15% original / single / compound proportions.
+Each batch holds 50% original-evidence samples and 50% degraded samples. Within the degraded half, 70% receive one degradation and 30% receive a two-evidence compound degradation, yielding the overall 50% / 35% / 15% original / single / compound proportions. A training view is a deterministic function of seed, epoch and row index, so the correctness-target refresh of a row uses the same degraded view as its next training epoch.
 
 Single-evidence degradation ranges are:
 
@@ -259,7 +270,7 @@ The compound condition is 30% text masking plus a 100 m coordinate shift.
 
 F1 is the primary matching metric. Probability quality and selective prediction are evaluated with 15-bin ECE, Brier score, risk-coverage curves, and AURC. Branch reliability calibration uses 15 equal-width reliability bins.
 
-## Reproducibility notes
+## Evaluation constraints
 
 - The official Geo-ER candidate sets and fixed splits are used unchanged.
 - Five repeated runs differ only in model initialization, mini-batch order, and degradation RNG seed.
@@ -268,13 +279,7 @@ F1 is the primary matching metric. Probability quality and selective prediction 
 - Outside controlled robustness evaluation, inference does not inject degradation.
 - Attribute-conflict donors are drawn from the current data partition and never from the true matching entity. `ControlledDegrader` accepts a `donor_lookup` hook; `PartitionDonorIndex` implements the partition-local donor index.
 - Spatial scale and feature-standardization statistics are learned from the training partition only.
-
-## Tests
-
-```bash
-pip install pytest
-pytest -q
-```
+- Text masking, coordinate shifts, neighborhood deletion and attribute conflicts act on the target branch only. Candidate sets and ground-truth labels are never changed by degradation.
 
 ## Citation
 
@@ -286,7 +291,6 @@ If you use the Geo-ER benchmark, cite the original Geo-ER paper and repository.
 configs/                 model/training configuration
 scripts/                 data preparation, training, evaluation, robustness, ablation, cross-city entry points
 src/ream/                ReAM model and core library
-tests/                   unit tests for degradation and metrics
 requirements.txt         minimum dependency ranges
 requirements-lock.txt    pinned release environment
 environment.yml          Conda-compatible reference environment
@@ -296,4 +300,4 @@ README_CN.md              Chinese documentation
 
 ## Expected outputs
 
-Training writes a best checkpoint selected by validation F1. Evaluation JSON files contain the final threshold, F1, ECE, Brier score, AURC, final probabilities, branch probabilities, estimated reliabilities, normalized fusion weights, and branch-calibration bins. Robustness scripts emit one result file per degradation intensity, so robustness curves are reconstructed from model outputs without changing candidate sets or labels.
+Training writes a best checkpoint selected by validation F1 over the joint-training epochs. Evaluation JSON files contain the final threshold, F1, ECE, Brier score, AURC, final probabilities, branch probabilities and normalized fusion weights; reliability fusion additionally reports estimated reliabilities and branch-calibration bins. Robustness scripts emit one result file per degradation intensity, so robustness curves are reconstructed from model outputs without changing candidate sets or labels.

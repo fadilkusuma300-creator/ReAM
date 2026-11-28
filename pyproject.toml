@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ream"
 version = "1.0.0"
-description = "Reliability-Aware Address Matching for cross-source geospatial entity resolution"
+description = "Reliability-Aware Geospatial Entity Matching"
 requires-python = ">=3.10"
 dependencies = [
   "torch>=2.1",

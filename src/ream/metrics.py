@@ -80,7 +80,9 @@ def risk_coverage_curve(probabilities, labels):
 
 def aurc(probabilities, labels) -> float:
     """Area under the risk-coverage curve, integrated over coverage; lower is better."""
+    if len(labels) == 0 or len(probabilities) != len(labels):
+        raise ValueError("AURC requires equally sized, nonempty predictions and labels.")
     coverage, risk = risk_coverage_curve(probabilities, labels)
     coverage = np.concatenate([[0.0], coverage])
-    risk = np.concatenate([[risk[0] if len(risk) else 0.0], risk])
-    return float(np.trapezoid(risk, coverage))
+    risk = np.concatenate([[risk[0]], risk])
+    return float(np.sum(np.diff(coverage) * (risk[:-1] + risk[1:]) / 2.0))

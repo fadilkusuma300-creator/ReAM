@@ -5,95 +5,113 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+from sklearn.neighbors import BallTree
 
-from .data import haversine_m, text_quality, spatial_features, neighborhood_quality, serialize_pair
-
-
-def _record_key(rec):
-    return (str(rec.get("name") or ""), str(rec.get("address") or ""), rec.get("lat"), rec.get("lon"))
+from .data import branch_availability, text_quality, spatial_features, neighborhood_quality, serialize_pair, spatial_category_key
+from .geospatial import coordinates, entity_key, known_category, EARTH_RADIUS_M
 
 
 def fit_typical_scales(rows):
-    """Typical spatial scale per category, taken as the median nearest-neighbor distance.
-
-    The median keeps the scale robust to the long tail of isolated records.
-    """
-    groups = defaultdict(list)
-    seen = set()
+    """Pool within-city, within-source nearest-neighbor distances from training entities."""
+    groups = defaultdict(dict)
     for row in rows:
-        for side in ("left", "right"):
+        for side in ('left', 'right'):
             rec = row[side]
-            if rec.get("lat") is None or rec.get("lon") is None:
+            xy = coordinates(rec)
+            if xy is None:
                 continue
-            key = (side,) + _record_key(rec)
-            if key in seen:
-                continue
-            seen.add(key)
-            category = str(rec.get("category") or row.get("category_key") or "default")
-            groups[(side, category)].append((float(rec["lat"]), float(rec["lon"])))
+            cat = known_category(rec.get('spatial_category') or rec.get('category')) or 'default'
+            group = (row.get('city'), row.get('source_pair'), side, cat)
+            groups[group][entity_key(rec)] = xy
     by_category = defaultdict(list)
-    for (side, category), points in groups.items():
+    for (_, _, _, category), points in groups.items():
         if len(points) < 2:
             continue
-        nearest = []
-        for i, a in enumerate(points):
-            best = min(haversine_m(a[0], a[1], b[0], b[1]) for j, b in enumerate(points) if j != i)
-            nearest.append(best)
-        by_category[category].extend(nearest)
-    scales = {k: float(np.median(v)) for k, v in by_category.items() if v}
+        xy = np.radians(list(points.values()))
+        distances, _ = BallTree(xy, metric='haversine').query(xy, k=2)
+        by_category[category].extend(distances[:, 1] * EARTH_RADIUS_M)
+    scales = {k: float(np.median(v)) for k, v in by_category.items()}
     all_values = [x for vals in by_category.values() for x in vals]
-    scales["default"] = float(np.median(all_values)) if all_values else 100.0
+    scales['default'] = float(np.median(all_values)) if all_values else 100.0
     return scales
 
 
-def _mean_std(values):
-    x = np.asarray(values, dtype=np.float32)
-    mean = x.mean(0)
-    std = x.std(0)
-    std = np.where(std < 1e-6, 1.0, std)
-    return {"mean": mean.tolist(), "std": std.tolist()}
+# Raw missing-value placeholders are excluded when fitting and map to zero after centering.
+# Keys are descriptor indices, values are columns that must be observed (or have >0 coverage).
+_OBSERVATION_COLUMNS = {
+    'text_quality': {},
+    'spatial_features': {1: [5], 2: [6], 3: [7]},
+    'spatial_quality': {1: [5], 2: [4], 3: [4]},
+    'neighborhood_quality': {3: [4, 5]},
+}
+
+
+def _mean_std(values, name, available):
+    x = np.asarray(values, dtype=np.float64)
+    if not len(x):
+        raise ValueError('Cannot fit feature statistics on an empty training partition')
+    mean, std = np.zeros(x.shape[1]), np.ones(x.shape[1])
+    for col in range(x.shape[1]):
+        mask = available.copy()
+        for required in _OBSERVATION_COLUMNS[name].get(col, []):
+            mask &= x[:, required] > 0
+        if mask.any():
+            mean[col] = x[mask, col].mean()
+            spread = x[mask, col].std()
+            std[col] = spread if spread > 0 else 1.0
+    return {'mean': mean.tolist(), 'std': std.tolist()}
 
 
 def fit_statistics(rows, tokenizer, max_length=128):
     scales = fit_typical_scales(rows)
-    text_q, spatial_x, spatial_q, neighborhood_q = [], [], [], []
+    blocks = {name: [] for name in _OBSERVATION_COLUMNS}
+    avail = []
     for row in rows:
-        encoded = tokenizer(serialize_pair(row), truncation=True, max_length=max_length)
-        length = len(encoded["input_ids"])
-        text_q.append(text_quality(row, length, length >= max_length))
-        cat = str(row.get("category_key") or row["left"].get("category") or row["right"].get("category") or "default")
-        sx, sq = spatial_features(row, scales.get(cat, scales["default"]))
-        spatial_x.append(sx); spatial_q.append(sq); neighborhood_q.append(neighborhood_quality(row))
-    return {
-        "typical_scales": scales,
-        "text_quality": _mean_std(text_q),
-        "spatial_features": _mean_std(spatial_x),
-        "spatial_quality": _mean_std(spatial_q),
-        "neighborhood_quality": _mean_std(neighborhood_q),
-    }
+        length = len(tokenizer(serialize_pair(row), truncation=False, verbose=False)['input_ids'])
+        blocks['text_quality'].append(text_quality(row, min(length, max_length), length > max_length))
+        cat = spatial_category_key(row)
+        sx, sq = spatial_features(row, scales.get(cat, scales['default']))
+        blocks['spatial_features'].append(sx)
+        blocks['spatial_quality'].append(sq)
+        blocks['neighborhood_quality'].append(neighborhood_quality(row))
+        avail.append(branch_availability(row))
+    if not avail:
+        raise ValueError('Cannot fit feature statistics on an empty training partition')
+    available = np.asarray(avail, dtype=bool)
+    branch = {'text_quality': 0, 'spatial_features': 1, 'spatial_quality': 1, 'neighborhood_quality': 2}
+    return {'feature_schema': 1, 'typical_scales': scales,
+            **{name: _mean_std(values, name, available[:, branch[name]]) for name, values in blocks.items()}}
 
 
 def save_statistics(stats, path):
-    Path(path).write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    Path(path).write_text(json.dumps(stats, indent=2), encoding='utf-8')
 
 
 def load_statistics(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return json.loads(Path(path).read_text(encoding='utf-8'))
+
 
 class FrozenStandardizer:
-    """Standardizer holding statistics fitted on the training partition, so evaluation reuses them."""
-    def __init__(self, spec):
-        self.mean = np.asarray(spec["mean"], dtype=np.float32)
-        self.std = np.asarray(spec["std"], dtype=np.float32)
+    def __init__(self, spec, name):
+        self.mean = np.asarray(spec['mean'], dtype=np.float32)
+        self.std = np.asarray(spec['std'], dtype=np.float32)
+        self.observation_columns = _OBSERVATION_COLUMNS[name]
+
     def transform(self, values):
-        return (np.asarray(values, dtype=np.float32) - self.mean) / self.std
+        x = np.asarray(values, dtype=np.float32)
+        scaled = (x - self.mean) / self.std
+        for col, required in self.observation_columns.items():
+            scaled[..., col] = np.where((x[..., required] > 0).all(axis=-1), scaled[..., col], 0.0)
+        return scaled
 
 
 def build_collator_statistics(stats):
+    if stats.get('feature_schema') != 1:
+        raise ValueError('Unsupported feature-statistics schema')
     return {
-        "typical_scales": stats["typical_scales"],
-        "text_standardizer": FrozenStandardizer(stats["text_quality"]),
-        "spatial_feature_standardizer": FrozenStandardizer(stats["spatial_features"]),
-        "spatial_quality_standardizer": FrozenStandardizer(stats["spatial_quality"]),
-        "neighborhood_standardizer": FrozenStandardizer(stats["neighborhood_quality"]),
+        'typical_scales': stats['typical_scales'],
+        'text_standardizer': FrozenStandardizer(stats['text_quality'], 'text_quality'),
+        'spatial_feature_standardizer': FrozenStandardizer(stats['spatial_features'], 'spatial_features'),
+        'spatial_quality_standardizer': FrozenStandardizer(stats['spatial_quality'], 'spatial_quality'),
+        'neighborhood_standardizer': FrozenStandardizer(stats['neighborhood_quality'], 'neighborhood_quality'),
     }

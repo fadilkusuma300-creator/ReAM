@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 import random
 from pathlib import Path
 
@@ -97,7 +98,7 @@ def refresh_correctness(model, loader, device):
     return mapping
 
 
-def train_model(model, train_loader, refresh_loader, valid_loader, cfg: Config, output_dir: str | Path, reliability_supervision: bool = True):
+def train_model(model, train_loader, refresh_loader, valid_loader, cfg: Config, output_dir: str | Path, reliability_supervision: bool = True, *, training_statistics, use_degradation):
     """Trains the model and writes the best checkpoint, selected on validation F1.
 
     `refresh_loader` re-reads the training rows without shuffling, and is used to recompute the
@@ -113,7 +114,7 @@ def train_model(model, train_loader, refresh_loader, valid_loader, cfg: Config, 
         {"params": text_params, "lr": cfg.training.text_lr},
         {"params": other_params, "lr": cfg.training.other_lr},
     ], weight_decay=cfg.training.weight_decay)
-    scaler = torch.amp.GradScaler("cuda", enabled=False)
+    reliability_supervision = reliability_supervision and model.fusion == "reliability"
     correctness = None
     best = -1.0; stale = 0; best_threshold = 0.5
     history = []
@@ -150,14 +151,23 @@ def train_model(model, train_loader, refresh_loader, valid_loader, cfg: Config, 
             # Fitted once, at the end of warm-up, because the ratio depends on the neighborhood
             # representation and is not stable before the branches have converged.
             fit_effective_statistics(model, refresh_loader, device)
-        correctness = refresh_correctness(model, refresh_loader, device)
+        if reliability_supervision and epoch + 1 >= cfg.training.warmup_epochs:
+            correctness = refresh_correctness(model, refresh_loader, device)
+        if epoch < cfg.training.warmup_epochs:
+            continue
         valid = infer(model, valid_loader, device)
         probs = [r["probability"] for r in valid]; labels = [r["label"] for r in valid]
         threshold, score = select_threshold(probs, labels, cfg.training.threshold_grid_points)
         history.append({"epoch": epoch + 1, "loss": float(np.mean(running)), "valid_f1": score, "threshold": threshold})
         if score > best + 1e-8:
             best = score; best_threshold = threshold; stale = 0
-            torch.save({"model": model.state_dict(), "threshold": threshold, "config": cfg.__dict__}, output_dir / "best.pt")
+            torch.save({
+                "checkpoint_format": 1, "model": model.state_dict(), "config": asdict(cfg),
+                "fusion": model.fusion, "use_quality": model.use_quality,
+                "reliability_supervision": reliability_supervision, "use_degradation": use_degradation,
+                "training_statistics": training_statistics, "threshold": threshold,
+                "best_valid_f1": float(score), "epoch": epoch + 1,
+            }, output_dir / "best.pt")
         else:
             stale += 1
         if stale >= cfg.training.patience:

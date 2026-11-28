@@ -35,11 +35,9 @@ def branch_reliability_summary(rows, n_bins=15):
     return result
 
 
-def save_evaluation(rows, threshold, output_path, ece_bins=15, reliability_bins=15):
-    payload = {
-        "metrics": summarize(rows, threshold, ece_bins),
-        "branch_reliability": branch_reliability_summary(rows, reliability_bins),
-        "predictions": rows,
-    }
+def save_evaluation(rows, threshold, output_path, ece_bins=15, reliability_bins=15, *, fusion="reliability"):
+    payload = {"metrics": summarize(rows, threshold, ece_bins), "fusion": fusion, "predictions": rows}
+    if fusion == "reliability":
+        payload["branch_reliability"] = branch_reliability_summary(rows, reliability_bins)
     Path(output_path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return payload

@@ -1,4 +1,4 @@
-"""ReAM: Reliability-Aware Address Matching."""
+"""ReAM: Reliability-Aware Geospatial Entity Matching."""
 
 __all__ = ["ReAM"]
 

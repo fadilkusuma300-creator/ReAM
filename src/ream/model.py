@@ -26,7 +26,7 @@ class TextBranch(nn.Module):
 
 
 class SpatialBranch(nn.Module):
-    def __init__(self, cfg: ModelConfig, input_dim: int = 5):
+    def __init__(self, cfg: ModelConfig, input_dim: int = 8):
         super().__init__()
         self.encoder = nn.Sequential(
             nn.Linear(input_dim, cfg.hidden_dim), nn.GELU(), nn.Dropout(cfg.dropout),
@@ -140,14 +140,13 @@ class ReAM(nn.Module):
         self.text = TextBranch(cfg)
         self.spatial = SpatialBranch(cfg)
         self.neighborhood = NeighborhoodBranch(cfg)
-        # Quality width per branch, matching text_quality (6) and both 4-wide quality blocks.
-        # Ablating quality zeroes the width rather than removing heads.
-        qdims = [6 if use_quality else 0, 4 if use_quality else 0, 4 if use_quality else 0]
+        # Quality descriptors include observation indicators for missing spatial/category inputs.
+        qdims = [6, 6, 6] if use_quality else [0, 0, 0]
         self.reliability_heads = nn.ModuleList([
             ReliabilityHead(cfg.representation_dim, q, cfg.hidden_dim, cfg.dropout) for q in qdims
         ])
         self.attention_gate = AttentionGate(cfg.representation_dim, cfg.hidden_dim, cfg.dropout)
-        # Identity transform until fit_effective_statistics replaces these after the warm-up epochs.
+        # Identity transform; set from the training rows at the end of branch warm-up.
         self.register_buffer("effective_mean", torch.tensor(0.0))
         self.register_buffer("effective_std", torch.tensor(1.0))
 

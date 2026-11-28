@@ -12,6 +12,8 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
+from .geospatial import coordinates, haversine_m, known_category, ordered_neighbors, RADIUS_M
+
 NULL = "[NULL]"
 TEXT_FIELDS = ("name", "address", "postal_code", "category")
 NUMERIC_RE = re.compile(r"\d+")
@@ -44,21 +46,12 @@ def serialize_pair(example: dict[str, Any]) -> str:
     return f"{serialize_record(example['left'])} [SEP] {serialize_record(example['right'])}"
 
 
-def haversine_m(lat1, lon1, lat2, lon2):
-    r = 6_371_000.0
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp = math.radians(lat2 - lat1)
-    dl = math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * r * math.asin(math.sqrt(max(0.0, min(1.0, a))))
-
-
 def branch_availability(example: dict[str, Any]):
     """Returns the [text, spatial, neighborhood] availability mask; unavailable branches are excluded from fusion."""
     left, right = example["left"], example["right"]
     text = any(left.get(f) not in (None, "") or right.get(f) not in (None, "") for f in TEXT_FIELDS)
-    spatial = all(x.get(k) is not None for x in (left, right) for k in ("lat", "lon"))
-    neighborhood = bool(left.get("neighbors")) and bool(right.get("neighbors"))
+    spatial = all(coordinates(x) is not None for x in (left, right))
+    neighborhood = bool(ordered_neighbors(left.get("neighbors"))) and bool(ordered_neighbors(right.get("neighbors")))
     return np.array([text, spatial, neighborhood], dtype=np.float32)
 
 
@@ -79,54 +72,39 @@ def text_quality(example: dict[str, Any], valid_tokens: int, truncated: bool) ->
     return np.array([coverage, float(valid_tokens), numeric_available, house_conflict, postal_conflict, float(truncated)], dtype=np.float32)
 
 
-def _spatial_density(record: dict[str, Any], radius_m: float = 500.0) -> float:
-    """Density for the spatial branch, read from `spatial_neighbor_count` when the degrader has frozen it.
-
-    This keeps neighborhood deletion from disturbing the spatial descriptor.
-    """
-    count = record.get("spatial_neighbor_count")
-    if count is None:
-        count = len(record.get("neighbors") or [])
-    return float(count) / (math.pi * radius_m * radius_m)
-
-
-def _current_neighborhood_density(record: dict[str, Any], radius_m: float = 500.0) -> float:
-    """Density of the current neighbor list, including any neighbors the degrader removed."""
-    return len(record.get("neighbors") or []) / (math.pi * radius_m * radius_m)
-
-
 def spatial_features(example: dict[str, Any], typical_scale_m: float = 100.0) -> tuple[np.ndarray, np.ndarray]:
-    """Spatial encoder input followed by its quality block.
-
-    Input: log distance, left density, right density, nearest-candidate margin, distance over typical scale.
-    Quality: relative distance, nearest-candidate margin, mean density, density asymmetry.
-    """
     left, right = example["left"], example["right"]
-    if not all(x.get(k) is not None for x in (left, right) for k in ("lat", "lon")):
-        return np.zeros(5, dtype=np.float32), np.zeros(4, dtype=np.float32)
-    d = haversine_m(float(left["lat"]), float(left["lon"]), float(right["lat"]), float(right["lon"]))
-    dl, dr = _spatial_density(left), _spatial_density(right)
-    nearest_margin = float(example.get("nearest_candidate_margin_m", 0.0))
+    lxy, rxy = coordinates(left), coordinates(right)
+    if lxy is None or rxy is None:
+        return np.zeros(8, dtype=np.float32), np.zeros(6, dtype=np.float32)
+    d = haversine_m(*lxy, *rxy)
+    counts = [rec.get('spatial_neighbor_count') for rec in (left, right)]
+    has_l, has_r = (c is not None for c in counts)
+    dl, dr = ((c or 0) / (math.pi * RADIUS_M**2) for c in counts)
+    both = has_l and has_r
+    margin = example.get('nearest_candidate_margin_m')
+    has_margin = margin is not None
     rel = d / max(float(typical_scale_m), 1e-6)
-    main = np.array([math.log1p(d), dl, dr, nearest_margin, rel], dtype=np.float32)
-    quality = np.array([rel, nearest_margin, (dl + dr) / 2.0, abs(dl - dr)], dtype=np.float32)
-    return main, quality
+    main = [math.log1p(d), dl, dr, margin or 0, rel, has_l, has_r, has_margin]
+    quality = [rel, margin or 0, (dl + dr)/2 if both else 0, abs(dl-dr) if both else 0, both, has_margin]
+    return np.array(main, dtype=np.float32), np.array(quality, dtype=np.float32)
 
 
 def neighborhood_quality(example: dict[str, Any], effective_ratio: float = 0.0) -> np.ndarray:
-    """Neighborhood quality descriptors: neighbor count, density asymmetry, effective correspondence ratio, category divergence.
+    left, right = (ordered_neighbors(example[side].get('neighbors')) for side in ('left', 'right'))
+    lc, rc = (Counter(c for n in neighbors if (c := known_category(n.get('category'))) is not None)
+              for neighbors in (left, right))
+    nl, nr = sum(lc.values()), sum(rc.values())
+    diff = (0.5 * sum(abs(lc[k]/nl - rc[k]/nr) for k in lc.keys() | rc.keys()) if nl and nr else 0.0)
+    asymmetry = abs(len(left) - len(right)) / (math.pi * RADIUS_M**2)
+    return np.array([min(len(left), len(right)), asymmetry, effective_ratio, diff,
+                     nl/max(len(left), 1), nr/max(len(right), 1)], dtype=np.float32)
 
-    Index 2 is a placeholder here and is overwritten in `ReAM.forward` by the branch's own correspondence ratio.
-    """
-    left, right = example["left"], example["right"]
-    ln, rn = left.get("neighbors") or [], right.get("neighbors") or []
-    ld, rd = _current_neighborhood_density(left), _current_neighborhood_density(right)
-    lc = Counter(str(n.get("category") or "") for n in ln)
-    rc = Counter(str(n.get("category") or "") for n in rn)
-    keys = set(lc) | set(rc)
-    total_l, total_r = max(len(ln), 1), max(len(rn), 1)
-    cat_diff = 0.5 * sum(abs(lc[k] / total_l - rc[k] / total_r) for k in keys)
-    return np.array([min(len(ln), len(rn)), abs(ld - rd), effective_ratio, cat_diff], dtype=np.float32)
+
+def spatial_category_key(example):
+    if 'category_key' in example:
+        return str(example['category_key'] or 'default')
+    return str(example['left'].get('category') or example['right'].get('category') or 'default')
 
 
 class PairDataset(Dataset):
@@ -151,7 +129,7 @@ class ReAMCollator:
         self.neighborhood_standardizer = neighborhood_standardizer
 
     def _neighbor_tensor(self, record):
-        neighbors = (record.get("neighbors") or [])[: self.max_neighbors]
+        neighbors = ordered_neighbors(record.get("neighbors"), limit=self.max_neighbors)
         chars = torch.zeros(self.max_neighbors, self.max_neighbor_chars, dtype=torch.long)
         categories = torch.zeros(self.max_neighbors, dtype=torch.long)
         distances = torch.ones(self.max_neighbors, dtype=torch.float32)
@@ -163,7 +141,9 @@ class ReAMCollator:
             if ids:
                 chars[i, :len(ids)] = torch.tensor(ids)
             # Category strings are open-vocabulary, so they are hashed into a fixed-size embedding table.
-            categories[i] = (int.from_bytes(hashlib.blake2b(str(n.get("category") or "").encode("utf-8"), digest_size=4).digest(), "big") % 4095) + 1
+            category = known_category(n.get("category"))
+            if category is not None:
+                categories[i] = (int.from_bytes(hashlib.blake2b(category.encode("utf-8"), digest_size=4).digest(), "big") % 4095) + 1
             # Normalized to [0, 1], matching the RBF centers in NeighborhoodBranch.
             distances[i] = min(float(n.get("distance_m", 500.0)) / 500.0, 1.0)
             mask[i] = True
@@ -171,14 +151,14 @@ class ReAMCollator:
 
     def __call__(self, batch):
         text = [serialize_pair(ex) for ex in batch]
-        tokens = self.tokenizer(text, padding=True, truncation=True, max_length=self.max_length, return_tensors="pt", return_length=True)
-        lengths = tokens.pop("length", None)
+        full = self.tokenizer(text, padding=False, truncation=False, verbose=False)["input_ids"]
+        tokens = self.tokenizer(text, padding=True, truncation=True, max_length=self.max_length, return_tensors="pt")
         text_q, spatial_x, spatial_q, neigh_q, avail = [], [], [], [], []
         lchars, lcats, ldists, lmasks, rchars, rcats, rdists, rmasks = [], [], [], [], [], [], [], []
         for i, ex in enumerate(batch):
-            valid = int(lengths[i]) if lengths is not None else int(tokens["attention_mask"][i].sum())
-            text_q.append(text_quality(ex, valid, valid >= self.max_length))
-            category_key = str(ex.get("category_key") or ex["left"].get("category") or ex["right"].get("category") or "default")
+            valid = int(tokens["attention_mask"][i].sum())
+            text_q.append(text_quality(ex, valid, len(full[i]) > self.max_length))
+            category_key = spatial_category_key(ex)
             scale = self.typical_scales.get(category_key, self.typical_scales.get("default", 100.0))
             sx, sq = spatial_features(ex, scale)
             spatial_x.append(sx); spatial_q.append(sq); neigh_q.append(neighborhood_quality(ex)); avail.append(branch_availability(ex))
@@ -218,9 +198,12 @@ class DegradedPairDataset(Dataset):
         return len(self.rows)
     def __getitem__(self, index):
         import random
+        n_operations = None
+        if isinstance(index, tuple):
+            index, n_operations = index
         row = self.rows[index]
         rng = random.Random((self.seed + 1) * 1_000_003 + self.epoch * 97_409 + index)
-        view, kinds = self.degrader.training_view(row, rng)
+        view, kinds = self.degrader.training_view(row, rng, n_operations)
         view["id"] = row.get("id", str(index))
         view["degradation"] = kinds
         return view

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .config import DegradationConfig
+from .data import spatial_category_key
+from .geospatial import coordinates, refresh_margin, refresh_shifted_density
 
 TEXT_FIELDS = ("name", "address", "postal_code", "category")
 HOUSE_NUMBER = re.compile(r"\d+")
@@ -32,7 +34,7 @@ def _shift_coordinate(lat: float, lon: float, distance_m: float, bearing_rad: fl
         math.sin(bearing_rad) * math.sin(delta) * math.cos(phi1),
         math.cos(delta) - math.sin(phi1) * math.sin(phi2),
     )
-    return math.degrees(phi2), math.degrees(lam2)
+    return math.degrees(phi2), (math.degrees(lam2) + 180) % 360 - 180
 
 
 @dataclass
@@ -46,6 +48,7 @@ class ControlledDegrader:
     def text_mask(self, example: dict[str, Any], rng: random.Random, probability: float | None = None):
         out = copy.deepcopy(example)
         side = self._side(rng)
+        out.setdefault("category_key", spatial_category_key(example))
         rec = _record(out, side)
         fields = _available_text_fields(rec)
         if not fields:
@@ -63,10 +66,14 @@ class ControlledDegrader:
         out = copy.deepcopy(example)
         side = self._side(rng)
         rec = _record(out, side)
-        if rec.get("lat") is None or rec.get("lon") is None:
+        if any(coordinates(out[k]) is None for k in ("left", "right")):
             return out
         d = distance_m if distance_m is not None else rng.uniform(self.config.coordinate_shift_min_m, self.config.coordinate_shift_max_m)
+        if d == 0:
+            return out
         rec["lat"], rec["lon"] = _shift_coordinate(float(rec["lat"]), float(rec["lon"]), d, rng.uniform(0, 2 * math.pi))
+        refresh_shifted_density(rec)
+        refresh_margin(out)
         return out
 
     def neighborhood_delete(self, example: dict[str, Any], rng: random.Random, probability: float | None = None):
@@ -76,10 +83,6 @@ class ControlledDegrader:
         neighbors = list(rec.get("neighbors") or [])
         if not neighbors:
             return out
-        if rec.get("spatial_neighbor_count") is None:
-            # Freeze the count as it stands: the spatial branch reads this field, so deletion must
-            # perturb the neighborhood branch alone.
-            rec["spatial_neighbor_count"] = len(neighbors)
         p = probability if probability is not None else rng.uniform(self.config.neighborhood_delete_min, self.config.neighborhood_delete_max)
         kept = [n for n in neighbors if rng.random() >= p]
         if not kept:
@@ -97,6 +100,8 @@ class ControlledDegrader:
         side = self._side(rng)
         other = "right" if side == "left" else "left"
         rec = _record(out, side)
+        if not any(_available_text_fields(out[k]) for k in ("left", "right")):
+            return out
         if int(out["label"]) == 0:
             if _record(out, other).get("postal_code") not in (None, "", "NULL"):
                 rec["postal_code"] = _record(out, other)["postal_code"]
@@ -130,11 +135,11 @@ class ControlledDegrader:
             return self.attribute_conflict(example, rng)
         raise ValueError(f"Unknown degradation kind: {kind}")
 
-    def training_view(self, example: dict[str, Any], rng: random.Random):
-        if rng.random() < self.config.clean_fraction:
+    def training_view(self, example: dict[str, Any], rng: random.Random, n_operations=None):
+        if n_operations == 0 or (n_operations is None and rng.random() < self.config.clean_fraction):
             return copy.deepcopy(example), []
         kinds = ["text_mask", "coordinate_shift", "neighborhood_delete", "attribute_conflict"]
-        if rng.random() < self.config.single_fraction_of_degraded:
+        if n_operations == 1 or (n_operations is None and rng.random() < self.config.single_fraction_of_degraded):
             selected = [rng.choice(kinds)]
         else:
             selected = rng.sample(kinds, 2)

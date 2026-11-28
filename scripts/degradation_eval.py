@@ -13,7 +13,7 @@ from ream.degradation import ControlledDegrader, PartitionDonorIndex
 LEVELS = {
     "text_mask": [0.0, 0.10, 0.20, 0.30, 0.40],
     "coordinate_shift": [0.0, 20.0, 50.0, 100.0, 200.0],
-    "neighborhood_delete": [0.0, 0.20, 0.40, 0.50, 0.60],
+    "neighborhood_delete": [0.0, 0.20, 0.30, 0.40, 0.60],
     "attribute_conflict": [0.0, 0.10, 0.20, 0.30, 0.40],
 }
 
