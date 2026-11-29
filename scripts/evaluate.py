@@ -27,31 +27,33 @@ def main():
     parser.add_argument('--statistics', help='Optional consistency check against saved training statistics')
     args = parser.parse_args()
 
-    ckpt = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
-    if ckpt.get('checkpoint_format') != 1:
-        parser.error('Unsupported checkpoint format.')
-    cfg = config_from_dict(ckpt['config'])
-    if args.fusion is not None and args.fusion != ckpt['fusion']:
+    checkpoint = Path(args.checkpoint)
+    metadata = checkpoint.with_name('checkpoint.json')
+    if not metadata.is_file():
+        parser.error(f'Checkpoint metadata not found: {metadata}')
+    state = json.loads(metadata.read_text(encoding='utf-8'))
+    cfg = config_from_dict(state['config'])
+    if args.fusion is not None and args.fusion != state['fusion']:
         parser.error('Requested fusion differs from the saved model.')
-    if args.without_quality and ckpt['use_quality']:
+    if args.without_quality and state['use_quality']:
         parser.error('The saved model uses quality features.')
     if args.config and load_config(args.config).model != cfg.model:
         parser.error('Model configuration differs from the saved configuration.')
-    if args.statistics and load_statistics(args.statistics) != ckpt['training_statistics']:
+    if args.statistics and load_statistics(args.statistics) != state['training_statistics']:
         parser.error('Training statistics differ from the saved statistics.')
 
     tokenizer = AutoTokenizer.from_pretrained(cfg.model.text_model, use_fast=True)
     collate = ReAMCollator(tokenizer, cfg.model.max_length, cfg.model.max_neighbors,
-                          cfg.model.max_neighbor_name_chars, **build_collator_statistics(ckpt['training_statistics']))
+                          cfg.model.max_neighbor_name_chars, **build_collator_statistics(state['training_statistics']))
     loader = DataLoader(PairDataset(read_jsonl(args.data)), batch_size=cfg.training.batch_size,
                         shuffle=False, num_workers=cfg.training.num_workers, collate_fn=collate)
-    model = ReAM(cfg.model, fusion=ckpt['fusion'], use_quality=ckpt['use_quality'])
-    model.load_state_dict(ckpt['model'])
+    model = ReAM(cfg.model, fusion=state['fusion'], use_quality=state['use_quality'])
+    model.load_state_dict(torch.load(checkpoint, map_location='cpu', weights_only=True))
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     rows = infer(model.to(device), loader, device)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    result = save_evaluation(rows, ckpt['threshold'], args.output, cfg.metrics.ece_bins,
-                             cfg.metrics.reliability_bins, fusion=ckpt['fusion'])
+    result = save_evaluation(rows, state['threshold'], args.output, cfg.metrics.ece_bins,
+                             cfg.metrics.reliability_bins, fusion=state['fusion'])
     print(json.dumps(result['metrics'], indent=2))
 
 

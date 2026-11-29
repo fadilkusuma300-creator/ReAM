@@ -23,9 +23,7 @@ def run_script(name, *args):
 
 
 def validation_f1(checkpoint):
-    import torch
-
-    state = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=True)
+    state = json.loads(Path(checkpoint).with_name("checkpoint.json").read_text(encoding="utf-8"))
     score = float(state["best_valid_f1"])
     if not math.isfinite(score) or not 0 <= score <= 1:
         raise ValueError(f"Invalid validation F1 {score} in {checkpoint}")

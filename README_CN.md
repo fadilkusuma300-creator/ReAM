@@ -141,7 +141,7 @@ python scripts/train.py \
 - branch correctness threshold=0.5；
 - 最终 matching threshold 只在 validation set 上选择。
 
-检查点 `best.pt` 保存模型权重、配置、融合变体、训练统计量与阈值。
+最佳模型保存为 `best.pt`，同目录下的 `checkpoint.json` 保存配置、融合变体、训练统计量、判定阈值、所选轮次与验证 F1。
 
 ## 评估
 
@@ -152,7 +152,7 @@ python scripts/evaluate.py \
   --output outputs/sin_osm_fsq/seed_13/test_metrics.json
 ```
 
-评估脚本从检查点恢复模型配置、融合变体与训练统计量，消融模型按其训练时的形态评估。输出包括 F1、15-bin ECE、Brier、AURC、branch probability 与 normalized fusion weight；可靠性融合另外输出 predicted reliability 与 branch calibration bins。
+评估脚本从 `checkpoint.json` 恢复模型配置、融合变体与训练统计量，消融模型按其训练时的形态评估。输出包括 F1、15-bin ECE、Brier、AURC、branch probability 与 normalized fusion weight；可靠性融合另外输出 predicted reliability 与 branch calibration bins。
 
 ## 受控证据退化
 

@@ -153,7 +153,7 @@ python scripts/train.py \
 
 The eight standard tasks use the preset `beta = 0.2` and `T = 1.0`; `--beta` and `--temperature` override them for the grid search in leave-one-city-out experiments.
 
-The best checkpoint is written to `outputs/.../best.pt`. It is selected by validation F1 over the joint-training epochs only; the branch warm-up epochs are never selected. The final decision threshold is selected on the validation set. The checkpoint stores the model weights, configuration, fusion variant, training statistics and threshold.
+The best model is written to `outputs/.../best.pt`, with its configuration, fusion variant, training statistics, decision threshold, selected epoch and validation F1 in `checkpoint.json` next to it. It is selected by validation F1 over the joint-training epochs only; the branch warm-up epochs are never selected.
 
 ## Evaluation
 
@@ -164,7 +164,7 @@ python scripts/evaluate.py \
   --output outputs/sin_osm_fsq/seed_13/test_metrics.json
 ```
 
-The evaluation script restores the model configuration, fusion variant and training statistics from the checkpoint, so an ablation model is always evaluated as it was trained. The output contains final F1, ECE, Brier score, AURC, final probabilities, branch probabilities, fusion weights and, for reliability fusion, estimated reliabilities and branch calibration bins.
+The evaluation script restores the model configuration, fusion variant and training statistics from `checkpoint.json`, so an ablation model is always evaluated as it was trained. The output contains final F1, ECE, Brier score, AURC, final probabilities, branch probabilities, fusion weights and, for reliability fusion, estimated reliabilities and branch calibration bins.
 
 ## Controlled degradation
 

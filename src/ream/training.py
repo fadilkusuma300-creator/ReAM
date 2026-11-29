@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import asdict
 import random
@@ -129,7 +130,8 @@ def train_model(model, train_loader, refresh_loader, valid_loader, cfg: Config, 
             if correctness is not None:
                 target = torch.stack([correctness[str(i)] for i in batch["ids"]]).to(device)
             optimizer.zero_grad(set_to_none=True)
-            amp = torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=cfg.training.use_bf16 and device.type == "cuda")
+            amp = (torch.amp.autocast("cuda", dtype=torch.bfloat16)
+                   if cfg.training.use_bf16 and device.type == "cuda" else contextlib.nullcontext())
             with amp:
                 out = model(batch)
                 if epoch < cfg.training.warmup_epochs:
@@ -161,13 +163,13 @@ def train_model(model, train_loader, refresh_loader, valid_loader, cfg: Config, 
         history.append({"epoch": epoch + 1, "loss": float(np.mean(running)), "valid_f1": score, "threshold": threshold})
         if score > best + 1e-8:
             best = score; best_threshold = threshold; stale = 0
-            torch.save({
-                "checkpoint_format": 1, "model": model.state_dict(), "config": asdict(cfg),
-                "fusion": model.fusion, "use_quality": model.use_quality,
+            torch.save(model.state_dict(), output_dir / "best.pt")
+            (output_dir / "checkpoint.json").write_text(json.dumps({
+                "config": asdict(cfg), "fusion": model.fusion, "use_quality": model.use_quality,
                 "reliability_supervision": reliability_supervision, "use_degradation": use_degradation,
                 "training_statistics": training_statistics, "threshold": threshold,
                 "best_valid_f1": float(score), "epoch": epoch + 1,
-            }, output_dir / "best.pt")
+            }, indent=2), encoding="utf-8")
         else:
             stale += 1
         if stale >= cfg.training.patience:
