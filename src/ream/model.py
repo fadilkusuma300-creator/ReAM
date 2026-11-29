@@ -26,7 +26,7 @@ class TextBranch(nn.Module):
 
 
 class SpatialBranch(nn.Module):
-    def __init__(self, cfg: ModelConfig, input_dim: int = 8):
+    def __init__(self, cfg: ModelConfig, input_dim: int = 5):
         super().__init__()
         self.encoder = nn.Sequential(
             nn.Linear(input_dim, cfg.hidden_dim), nn.GELU(), nn.Dropout(cfg.dropout),
@@ -140,8 +140,8 @@ class ReAM(nn.Module):
         self.text = TextBranch(cfg)
         self.spatial = SpatialBranch(cfg)
         self.neighborhood = NeighborhoodBranch(cfg)
-        # Quality descriptors include observation indicators for missing spatial/category inputs.
-        qdims = [6, 6, 6] if use_quality else [0, 0, 0]
+        # Quality width per branch: six text descriptors and four descriptors for each of the other branches.
+        qdims = [6 if use_quality else 0, 4 if use_quality else 0, 4 if use_quality else 0]
         self.reliability_heads = nn.ModuleList([
             ReliabilityHead(cfg.representation_dim, q, cfg.hidden_dim, cfg.dropout) for q in qdims
         ])

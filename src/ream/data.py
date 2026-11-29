@@ -76,17 +76,13 @@ def spatial_features(example: dict[str, Any], typical_scale_m: float = 100.0) ->
     left, right = example["left"], example["right"]
     lxy, rxy = coordinates(left), coordinates(right)
     if lxy is None or rxy is None:
-        return np.zeros(8, dtype=np.float32), np.zeros(6, dtype=np.float32)
+        return np.zeros(5, dtype=np.float32), np.zeros(4, dtype=np.float32)
     d = haversine_m(*lxy, *rxy)
-    counts = [rec.get('spatial_neighbor_count') for rec in (left, right)]
-    has_l, has_r = (c is not None for c in counts)
-    dl, dr = ((c or 0) / (math.pi * RADIUS_M**2) for c in counts)
-    both = has_l and has_r
-    margin = example.get('nearest_candidate_margin_m')
-    has_margin = margin is not None
+    dl, dr = ((rec.get('spatial_neighbor_count') or 0) / (math.pi * RADIUS_M**2) for rec in (left, right))
+    margin = example.get('nearest_candidate_margin_m') or 0
     rel = d / max(float(typical_scale_m), 1e-6)
-    main = [math.log1p(d), dl, dr, margin or 0, rel, has_l, has_r, has_margin]
-    quality = [rel, margin or 0, (dl + dr)/2 if both else 0, abs(dl-dr) if both else 0, both, has_margin]
+    main = [math.log1p(d), dl, dr, margin, rel]
+    quality = [rel, margin, (dl + dr) / 2, abs(dl - dr)]
     return np.array(main, dtype=np.float32), np.array(quality, dtype=np.float32)
 
 
@@ -95,10 +91,9 @@ def neighborhood_quality(example: dict[str, Any], effective_ratio: float = 0.0) 
     lc, rc = (Counter(c for n in neighbors if (c := known_category(n.get('category'))) is not None)
               for neighbors in (left, right))
     nl, nr = sum(lc.values()), sum(rc.values())
-    diff = (0.5 * sum(abs(lc[k]/nl - rc[k]/nr) for k in lc.keys() | rc.keys()) if nl and nr else 0.0)
+    diff = 0.5 * sum(abs(lc[k] / nl - rc[k] / nr) for k in lc.keys() | rc.keys()) if nl and nr else 0.0
     asymmetry = abs(len(left) - len(right)) / (math.pi * RADIUS_M**2)
-    return np.array([min(len(left), len(right)), asymmetry, effective_ratio, diff,
-                     nl/max(len(left), 1), nr/max(len(right), 1)], dtype=np.float32)
+    return np.array([min(len(left), len(right)), asymmetry, effective_ratio, diff], dtype=np.float32)
 
 
 def spatial_category_key(example):

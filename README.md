@@ -111,7 +111,6 @@ Each line is one candidate pair. The fields below are produced by the conversion
 - `spatial_neighbor_count`: number of same-source entities within 500 m. Divided by the area of the 500 m disk it gives the source-internal density of the spatial branch. It is stored separately from `neighbors`, so neighborhood deletion changes the neighborhood branch only.
 - `spatial_category` and `category_key`: the category that selects the category-specific typical spatial scale. It is fixed before any text masking, so masking the `category` field leaves the spatial branch unchanged.
 - `nearest_candidate_margin_m`: the smaller of the two sides' (nearest alternative candidate distance minus current candidate distance), computed inside the official split being converted. It is `null` when a coordinate is missing or no alternative candidate exists, and it is recomputed after a coordinate shift.
-- A descriptor that cannot be observed is marked as missing through observation indicators given to the model.
 
 `fit_statistics` derives typical spatial scales and normalization statistics from the rows it is given, so running it on training rows keeps validation and test data out of those statistics. In leave-one-city-out experiments it is run on the three training cities.
 
@@ -140,7 +139,7 @@ python scripts/prepare_geoer.py neighbors \
   --output data/prepared/train_with_neighbors.jsonl
 ```
 
-The neighbor lists are filtered to 500 m and sorted by distance. In this case densities and neighbor categories are marked as unobserved unless the neighbor JSON provides `category1` and `category2` arrays.
+The neighbor lists are filtered to 500 m and sorted by distance. In this case source-internal densities are left at zero and neighbor categories are left blank, unless the neighbor JSON provides `category1` and `category2` arrays.
 
 ## Training
 

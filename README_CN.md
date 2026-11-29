@@ -100,7 +100,7 @@ python scripts/prepare_geoer.py neighbors \
   --output data/prepared/train_with_neighbors.jsonl
 ```
 
-邻居列表会过滤到 500 m 并按距离排序。此时源内密度与邻居类别标为未观测，除非邻居 JSON 提供 `category1` 和 `category2` 数组。
+邻居列表会过滤到 500 m 并按距离排序。此时源内密度取 0、邻居类别留空，除非邻居 JSON 提供 `category1` 和 `category2` 数组。
 
 ### 候选对记录格式
 
@@ -110,7 +110,6 @@ python scripts/prepare_geoer.py neighbors \
 - `spatial_neighbor_count`：同数据源 500 m 内的实体数量，除以 500 m 圆盘面积得到源内密度。它与 `neighbors` 分开保存，所以邻域删除只影响邻域分支；
 - `spatial_category` 与 `category_key`：选择类别典型空间尺度所用的类别，在文本遮蔽之前固定，遮蔽 `category` 字段不改变空间分支；
 - `nearest_candidate_margin_m`：两侧“最近替代候选距离减当前候选距离”中的较小值，只在当前官方划分内计算；坐标缺失或没有替代候选时为 `null`，坐标偏移后重新计算；
-- 无法观测的描述量通过观测指示位标为缺失。
 
 典型空间尺度与归一化统计量只由训练行估计，验证集和测试集不参与。留一城市实验中由三个训练城市估计。
 
